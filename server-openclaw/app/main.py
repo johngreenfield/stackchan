@@ -111,6 +111,8 @@ async def xiaozhi_ota(request: Request, scheme: Optional[str] = Query(default=No
     elif forced == "wss":
         target_host = host or settings.public_domain
         ws_url = f"wss://{target_host}/xiaozhi/ws"
+    elif settings.xiaozhi_prefer_lan_ws and settings.lan_host:
+        ws_url = f"ws://{settings.lan_host}:{settings.port}/xiaozhi/ws"
     elif proto == "https" or (host and host.split(":")[0].lower() == settings.public_domain.lower()):
         target_host = host or settings.public_domain
         ws_url = f"wss://{target_host}/xiaozhi/ws"
@@ -239,6 +241,13 @@ async def api_chat(request: Request, req: ChatRequest) -> Dict[str, Any]:
     _require_http_auth(request)
     try:
         return await xiaozhi_mgr.run_embodied_turn(req.text.strip(), source="web-remote")
+    except (asyncio.TimeoutError, TimeoutError) as exc:
+        logger.exception("Web Remote chat turn timed out: %s", exc)
+        raise HTTPException(status_code=504, detail="Timeout waiting for OpenClaw reply")
+    except RuntimeError as exc:
+        logger.exception("Web Remote chat turn failed: %s", exc)
+        msg = " ".join(str(exc).split())[:200] or "OpenClaw gateway error"
+        raise HTTPException(status_code=502, detail=msg)
     except Exception as exc:
         logger.exception("Web Remote chat turn failed: %s", exc)
         raise HTTPException(status_code=502, detail="Chat turn failed")

@@ -1,11 +1,14 @@
+import array
 import asyncio
 import json
 import logging
+import math
 import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+import opuslib
 from fastapi import WebSocket
 
 from app.audio_pipeline import AudioPipeline
@@ -13,6 +16,20 @@ from app.openclaw_client import EMOTION_EMOJIS, OpenClawClient
 from app.stackchan_protocol import StackChanHub
 
 logger = logging.getLogger("stackchan.xiaozhi")
+
+PRE_SPEECH_MAX_FRAMES = 8
+
+
+def _pcm16_rms(pcm: bytes) -> int:
+    if len(pcm) < 2:
+        return 0
+    usable = len(pcm) - (len(pcm) % 2)
+    samples = array.array("h")
+    samples.frombytes(pcm[:usable])
+    if not samples:
+        return 0
+    mean_sq = sum(s * s for s in samples) / len(samples)
+    return int(math.sqrt(mean_sq))
 
 
 @dataclass
@@ -28,6 +45,15 @@ class XiaoZhiSession:
     downlink_frame_duration: int = 60
     audio_buffer: List[bytes] = field(default_factory=list)
     last_audio_at: float = 0.0
+    listen_started_at: float = 0.0
+    listen_grace_until: float = 0.0
+    speech_detected: bool = False
+    speech_started_at: float = 0.0
+    last_speech_at: float = 0.0
+    speech_frame_count: int = 0
+    peak_rms: int = 0
+    listen_aborted: bool = False
+    vad_decoder: Optional[opuslib.Decoder] = None
     silence_task: Optional[asyncio.Task] = None
     tts_task: Optional[asyncio.Task] = None
     tts_abort_event: asyncio.Event = field(default_factory=asyncio.Event)
@@ -45,6 +71,7 @@ class XiaoZhiManager:
         avatar_hub: StackChanHub,
     ) -> None:
         self.openclaw = openclaw
+        self.settings = openclaw.settings
         self.audio = audio
         self.avatar_hub = avatar_hub
         self.sessions: Dict[str, XiaoZhiSession] = {}
@@ -317,8 +344,47 @@ class XiaoZhiManager:
         await self.avatar_hub.broadcast_json_to_remotes({"type": "chat_log", "data": result})
         return result
 
+    def _arm_listening(
+        self,
+        session: XiaoZhiSession,
+        mode: str,
+        *,
+        apply_grace: bool,
+        reset_decoder: bool,
+    ) -> None:
+        self._cancel_silence_watchdog(session)
+        session.audio_buffer.clear()
+        now = time.monotonic()
+        session.listening = True
+        session.listen_mode = mode
+        session.listen_started_at = now
+        session.last_audio_at = now
+        session.listen_grace_until = now + self.settings.vad_grace_sec if apply_grace else 0.0
+        session.speech_detected = False
+        session.speech_started_at = 0.0
+        session.last_speech_at = 0.0
+        session.speech_frame_count = 0
+        session.peak_rms = 0
+        if reset_decoder or session.vad_decoder is None:
+            session.vad_decoder = opuslib.Decoder(session.uplink_sample_rate, 1)
+        if mode in ("auto", "realtime"):
+            session.silence_task = asyncio.create_task(self._silence_watchdog(session))
+
+    def _maybe_rearm_after_empty(self, session: XiaoZhiSession, frame_count: int) -> None:
+        if (
+            session.session_id in self.sessions
+            and not session.listen_aborted
+            and not session.listening
+            and session.listen_mode in ("auto", "realtime")
+        ):
+            logger.info("Empty STT [%s] from %d frames; re-arming listening", session.device_id, frame_count)
+            self._arm_listening(session, session.listen_mode, apply_grace=False, reset_decoder=False)
+
     async def _process_audio_buffer(self, session: XiaoZhiSession) -> None:
         async with session.turn_lock:
+            if session.session_id not in self.sessions:
+                session.audio_buffer.clear()
+                return
             frames = list(session.audio_buffer)
             session.audio_buffer.clear()
             if not frames:
@@ -327,10 +393,16 @@ class XiaoZhiManager:
                 text = await self.audio.transcribe_opus_frames(frames, sample_rate=session.uplink_sample_rate)
             except Exception as exc:
                 logger.exception("Whisper STT error: %s", exc)
+                self._maybe_rearm_after_empty(session, len(frames))
+                return
+
+            if session.session_id not in self.sessions:
+                logger.info("Dropping STT result for disconnected session [%s]", session.device_id)
                 return
 
             if not text:
                 logger.debug("Empty STT result from %d audio frames", len(frames))
+                self._maybe_rearm_after_empty(session, len(frames))
                 return
 
             logger.info("STT [%s]: %s", session.device_id, text)
@@ -352,15 +424,48 @@ class XiaoZhiManager:
                     pass
 
     async def _silence_watchdog(self, session: XiaoZhiSession) -> None:
+        started_at = time.monotonic()
+        logged_awaiting = False
+        threshold = self.settings.vad_rms_threshold
+        silence_sec = self.settings.vad_silence_sec
+        max_sec = self.settings.vad_max_sec
         try:
             while session.listening:
-                await asyncio.sleep(0.25)
+                await asyncio.sleep(0.2)
+                if session.session_id not in self.sessions:
+                    session.audio_buffer.clear()
+                    break
                 if not session.listening:
                     break
-                if session.audio_buffer and (time.monotonic() - session.last_audio_at) >= 1.2:
+                now = time.monotonic()
+                if not session.speech_detected:
+                    if not logged_awaiting and (now - started_at) >= 5.0:
+                        logger.info(
+                            "Listening [%s] awaiting speech: peak_rms=%d (threshold=%d)",
+                            session.device_id,
+                            session.peak_rms,
+                            threshold,
+                        )
+                        logged_awaiting = True
+                    continue
+
+                if (
+                    (now - session.last_speech_at) >= silence_sec
+                    or (now - session.speech_started_at) >= max_sec
+                    or (now - session.last_audio_at) >= silence_sec
+                ):
+                    logger.info(
+                        "End of speech [%s]: frames=%d peak_rms=%d (threshold=%d)",
+                        session.device_id,
+                        len(session.audio_buffer),
+                        session.peak_rms,
+                        threshold,
+                    )
+                    session.listening = False
                     if len(session.audio_buffer) >= 3:
-                        session.listening = False
                         asyncio.create_task(self._process_audio_buffer(session))
+                    else:
+                        session.audio_buffer.clear()
                     break
         except asyncio.CancelledError:
             pass
@@ -418,8 +523,38 @@ class XiaoZhiManager:
 
                 if msg.get("bytes") is not None:
                     if session.listening:
-                        session.audio_buffer.append(msg["bytes"])
-                        session.last_audio_at = time.monotonic()
+                        frame = msg["bytes"]
+                        now = time.monotonic()
+                        if session.listen_mode in ("auto", "realtime") and now < session.listen_grace_until:
+                            session.last_audio_at = now
+                            continue
+                        session.audio_buffer.append(frame)
+                        session.last_audio_at = now
+                        if session.vad_decoder is not None:
+                            frame_samples = max(
+                                960,
+                                int(session.uplink_sample_rate * session.uplink_frame_duration / 1000),
+                            )
+                            try:
+                                pcm = session.vad_decoder.decode(frame, frame_samples)
+                                rms = _pcm16_rms(pcm)
+                                if rms > session.peak_rms:
+                                    session.peak_rms = rms
+                                if rms >= self.settings.vad_rms_threshold:
+                                    session.speech_frame_count += 1
+                                    if session.speech_frame_count >= self.settings.vad_min_speech_frames:
+                                        if not session.speech_detected:
+                                            session.speech_detected = True
+                                            session.speech_started_at = now
+                                        session.last_speech_at = now
+                                else:
+                                    session.speech_frame_count = 0
+                            except Exception as exc:
+                                logger.debug("VAD Opus decode error (%d bytes): %s", len(frame), exc)
+                        pre_speech_max = max(PRE_SPEECH_MAX_FRAMES, self.settings.vad_min_speech_frames + 4)
+                        if session.listen_mode in ("auto", "realtime") and not session.speech_detected:
+                            if len(session.audio_buffer) > pre_speech_max:
+                                del session.audio_buffer[:-pre_speech_max]
                 elif msg.get("text") is not None:
                     await self._handle_text_message(session, msg["text"])
         except Exception as exc:
@@ -447,14 +582,10 @@ class XiaoZhiManager:
             mode = str(msg.get("mode") or "auto")
             if state == "start":
                 await self._abort_tts(session)
-                self._cancel_silence_watchdog(session)
-                session.audio_buffer.clear()
-                session.listening = True
-                session.listen_mode = mode
-                session.last_audio_at = time.monotonic()
-                if mode == "auto":
-                    session.silence_task = asyncio.create_task(self._silence_watchdog(session))
+                session.listen_aborted = False
+                self._arm_listening(session, mode, apply_grace=True, reset_decoder=True)
             elif state == "stop":
+                session.listen_aborted = True
                 session.listening = False
                 self._cancel_silence_watchdog(session)
                 if session.audio_buffer:
@@ -472,6 +603,7 @@ class XiaoZhiManager:
             if text:
                 asyncio.create_task(self.run_embodied_turn(text, source="text", session=session))
         elif msg_type == "abort":
+            session.listen_aborted = True
             session.listening = False
             self._cancel_silence_watchdog(session)
             await self._abort_tts(session)

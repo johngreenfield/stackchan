@@ -391,8 +391,14 @@ class OpenClawClient:
         logger.info("Created dedicated Stack-chan session: %s", self.session_key)
         return self.session_key
 
-    async def send_turn(self, user_text: str, source: str = "voice", timeout: float = 90.0) -> Tuple[str, Dict[str, Any]]:
+    async def send_turn(
+        self,
+        user_text: str,
+        source: str = "voice",
+        timeout: Optional[float] = None,
+    ) -> Tuple[str, Dict[str, Any]]:
         await asyncio.wait_for(self._ready_event.wait(), timeout=20.0)
+        wait_timeout = self.settings.openclaw_turn_timeout if timeout is None else timeout
 
         async with self._turn_lock:
             if not self.session_key:
@@ -438,7 +444,7 @@ class OpenClawClient:
                         if run_id != idem_key:
                             self._pending_turns[run_id] = turn
 
-                    raw_reply = await asyncio.wait_for(fut, timeout=timeout)
+                    raw_reply = await asyncio.wait_for(fut, timeout=wait_timeout)
                     self.last_turn_at = time.time()
                     spoken_text, directive = parse_stackchan_directive(raw_reply)
                     if not spoken_text:

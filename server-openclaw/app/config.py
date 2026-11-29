@@ -25,6 +25,13 @@ class Settings:
     data_dir: str
     allow_lan_bypass: bool
     trust_proxy_headers: bool
+    xiaozhi_prefer_lan_ws: bool
+    openclaw_turn_timeout: float
+    vad_rms_threshold: int
+    vad_silence_sec: float
+    vad_max_sec: float
+    vad_grace_sec: float
+    vad_min_speech_frames: int
 
 
 def load_settings() -> Settings:
@@ -41,6 +48,13 @@ def load_settings() -> Settings:
         data_dir=os.getenv("DATA_DIR", "/app/data").strip(),
         allow_lan_bypass=_env_bool("ALLOW_LAN_BYPASS", True),
         trust_proxy_headers=_env_bool("TRUST_PROXY_HEADERS", False),
+        xiaozhi_prefer_lan_ws=_env_bool("XIAOZHI_PREFER_LAN_WS", False),
+        openclaw_turn_timeout=float(os.getenv("OPENCLAW_TURN_TIMEOUT", "180.0")),
+        vad_rms_threshold=int(os.getenv("STACKCHAN_VAD_RMS_THRESHOLD", "500")),
+        vad_silence_sec=float(os.getenv("STACKCHAN_VAD_SILENCE_SEC", "1.2")),
+        vad_max_sec=float(os.getenv("STACKCHAN_VAD_MAX_SEC", "15.0")),
+        vad_grace_sec=float(os.getenv("STACKCHAN_VAD_GRACE_SEC", "0.35")),
+        vad_min_speech_frames=int(os.getenv("STACKCHAN_VAD_MIN_SPEECH_FRAMES", "4")),
     )
 
 
