@@ -9,7 +9,7 @@ plugins {
 }
 
 android {
-    namespace = "com.m5stack.stackchan"
+    namespace = "solutions.nexuslabs.stackchan"
     compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
@@ -28,7 +28,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.m5stack.stackchan"
+        applicationId = "solutions.nexuslabs.stackchan"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode

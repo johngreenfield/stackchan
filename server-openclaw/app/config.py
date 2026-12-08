@@ -15,6 +15,8 @@ def _env_bool(name: str, default: bool) -> bool:
 class Settings:
     openclaw_gateway_url: str
     openclaw_gateway_token: str
+    openclaw_agent_id: str
+    openclaw_inject_robot_context: bool
     stackchan_bridge_token: str
     public_domain: str
     lan_host: str
@@ -35,9 +37,12 @@ class Settings:
 
 
 def load_settings() -> Settings:
+    agent_id = os.getenv("OPENCLAW_AGENT_ID", "main").strip() or "main"
     return Settings(
         openclaw_gateway_url=os.getenv("OPENCLAW_GATEWAY_URL", "ws://host.docker.internal:18789").strip(),
         openclaw_gateway_token=os.getenv("OPENCLAW_GATEWAY_TOKEN", "").strip(),
+        openclaw_agent_id=agent_id,
+        openclaw_inject_robot_context=_env_bool("OPENCLAW_INJECT_ROBOT_CONTEXT", agent_id == "main"),
         stackchan_bridge_token=os.getenv("STACKCHAN_BRIDGE_TOKEN", "").strip(),
         public_domain=os.getenv("PUBLIC_DOMAIN", "stackchan.example.com").strip(),
         lan_host=os.getenv("LAN_HOST", "192.168.1.100").strip(),

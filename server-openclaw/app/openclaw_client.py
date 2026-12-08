@@ -364,21 +364,30 @@ class OpenClawClient:
             self._pending_rpc.pop(req_id, None)
 
     async def _ensure_session(self, force_create: bool = False) -> str:
+        agent_id = self.settings.openclaw_agent_id
+        expected_prefix = f"agent:{agent_id}:"
         if not force_create:
             saved = self._load_saved_session_key()
             if saved:
-                try:
-                    desc = await self._rpc("sessions.describe", {"key": saved}, timeout=10.0)
-                    if isinstance(desc, dict) and (desc.get("session") or desc.get("key")):
-                        self.session_key = saved
-                        logger.info("Reusing dedicated Stack-chan session: %s", saved)
-                        return saved
-                except Exception:
-                    logger.info("Saved session %s unavailable; creating a new one", saved)
+                if not saved.startswith(expected_prefix):
+                    logger.info(
+                        "Saved session %s does not match agent '%s'; creating a new one",
+                        saved,
+                        agent_id,
+                    )
+                else:
+                    try:
+                        desc = await self._rpc("sessions.describe", {"key": saved}, timeout=10.0)
+                        if isinstance(desc, dict) and (desc.get("session") or desc.get("key")):
+                            self.session_key = saved
+                            logger.info("Reusing dedicated Stack-chan session: %s", saved)
+                            return saved
+                    except Exception:
+                        logger.info("Saved session %s unavailable; creating a new one", saved)
 
         res = await self._rpc(
             "sessions.create",
-            {"agentId": "main", "displayName": "Stack-chan"},
+            {"agentId": agent_id, "displayName": "Stack-chan"},
             timeout=15.0,
         )
         key = None
@@ -404,18 +413,21 @@ class OpenClawClient:
             if not self.session_key:
                 await self._ensure_session()
 
-            wrapped = (
-                "[Stack-chan Robot Context]\n"
-                "You are embodying Stack-chan, a friendly physical desktop robot with a 320x240 animated face, "
-                "pan/tilt head servos (yaw -45..45 deg, pitch 0..60 deg), and internal RGB LEDs.\n"
-                "Keep your spoken reply concise, warm, and conversational plain text suitable for TTS "
-                "(no markdown, bullet lists, or code blocks).\n"
-                "You may optionally include one embodied control directive anywhere in your reply:\n"
-                '[[stackchan:{"emotion":"happy|sad|angry|surprised|neutral|thinking|laughing|sleepy|doubtful",'
-                '"yaw":0,"pitch":15,"speed":150,"led":[0,120,168]}]]\n'
-                "The bridge parses and strips [[stackchan:...]] before speaking.\n\n"
-                f"User ({source}): {user_text}"
-            )
+            if self.settings.openclaw_inject_robot_context:
+                wrapped = (
+                    "[Stack-chan Robot Context]\n"
+                    "You are embodying Stack-chan, a friendly physical desktop robot with a 320x240 animated face, "
+                    "pan/tilt head servos (yaw -45..45 deg, pitch 0..60 deg), and internal RGB LEDs.\n"
+                    "Keep your spoken reply concise, warm, and conversational plain text suitable for TTS "
+                    "(no markdown, bullet lists, or code blocks).\n"
+                    "You may optionally include one embodied control directive anywhere in your reply:\n"
+                    '[[stackchan:{"emotion":"happy|sad|angry|surprised|neutral|thinking|laughing|sleepy|doubtful",'
+                    '"yaw":0,"pitch":15,"speed":150,"led":[0,120,168]}]]\n'
+                    "The bridge parses and strips [[stackchan:...]] before speaking.\n\n"
+                    f"User ({source}): {user_text}"
+                )
+            else:
+                wrapped = f"User ({source}): {user_text}"
 
             for attempt in range(2):
                 idem_key = str(uuid.uuid4())

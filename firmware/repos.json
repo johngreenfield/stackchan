@@ -29,5 +29,11 @@
         "url": "https://github.com/espressif/esp-now.git",
         "path": "components/esp-now",
         "branch": "c3b5f9be245f1a80db9cb938600566aa6a8dd1e5"
+    },
+    {
+        "url": "https://github.com/78/esp-ml307.git",
+        "path": "components/esp-ml307",
+        "branch": "39638f2a4e514e12ef5d8afc7241db5b9b394086",
+        "patch": "patches/esp-ml307.patch"
     }
 ]

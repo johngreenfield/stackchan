@@ -36,7 +36,7 @@ SPDX-License-Identifier: MIT
     <application
         android:name="${applicationName}"
         android:icon="@mipmap/app_logo"
-        android:label="StackChan World"
+        android:label="Stack-chan OpenClaw"
         android:usesCleartextTraffic="true">
         <activity
             android:name=".MainActivity"
