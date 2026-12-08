@@ -28,6 +28,8 @@ audio_pipeline = AudioPipeline(settings)
 avatar_hub = StackChanHub()
 xiaozhi_mgr = XiaoZhiManager(openclaw=openclaw_client, audio=audio_pipeline, avatar_hub=avatar_hub)
 
+APP_VERSION = "0.1.0-openclaw"
+
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
@@ -35,6 +37,7 @@ STATIC_DIR = os.path.join(BASE_DIR, "static")
 def build_status_snapshot() -> Dict[str, Any]:
     return {
         "status": "ok",
+        "version": APP_VERSION,
         "openclaw_connected": openclaw_client.connected,
         "session_key": openclaw_client.session_key,
         "openclaw_error": openclaw_client.last_error,
@@ -62,7 +65,7 @@ async def lifespan(_app: FastAPI):
     await openclaw_client.stop()
 
 
-app = FastAPI(title="Stack-chan OpenClaw Bridge", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="StackChan OpenClaw Bridge", version=APP_VERSION, lifespan=lifespan)
 
 if os.path.isdir(STATIC_DIR):
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -132,7 +135,7 @@ async def xiaozhi_ota(request: Request, scheme: Optional[str] = Query(default=No
             "version": 1,
         },
         "firmware": {
-            "version": "1.6.2",
+            "version": APP_VERSION,
             "url": "",
         },
     }

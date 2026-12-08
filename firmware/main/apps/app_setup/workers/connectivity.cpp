@@ -72,7 +72,7 @@ void WifiSetupWorker::update_state()
                 data.info->setTextColor(lv_color_hex(0x26206A));
                 data.info->align(LV_ALIGN_TOP_MID, 0, 27);
                 data.info->setTextAlign(LV_TEXT_ALIGN_CENTER);
-                data.info->setText("Install \"StackChan World\" app\nand login to your M5Stack account");
+                data.info->setText("Open \"StackChan OpenClaw\" app\nto configure Wi-Fi & bridge");
 
                 std::string qrcode_text = "https://apps.apple.com/us/app/stackchan-world/id6756086326";
                 data.qrcode_ios         = std::make_unique<Qrcode>(lv_screen_active());

@@ -1,8 +1,8 @@
-# StackChan Open-Source (Self-Hosted OpenClaw Fork)
+# StackChan OpenClaw Edition (`0.1.0-openclaw`)
 
 <img src="https://m5stack-doc.oss-cn-shenzhen.aliyuncs.com/1205/K151_stack_chan_main_pictures_01.webp" width="60%">
 
-Open-source StackChan desktop robot ecosystem—including the ESP32-S3 CoreS3 firmware, self-hosted OpenClaw FastAPI/WebSocket bridge, M5StickC Plus / Plus2 ESP-NOW remote firmware, and Flutter companion mobile app.
+Self-hosted OpenClaw fork/edition of the open-source StackChan desktop robot ecosystem—including the ESP32-S3 CoreS3 firmware, self-hosted OpenClaw FastAPI/WebSocket bridge, M5StickC Plus / Plus2 ESP-NOW remote firmware, and Flutter companion mobile app. Based on upstream open-source work by M5Stack Technology CO LTD and the StackChan community.
 
 ----
 

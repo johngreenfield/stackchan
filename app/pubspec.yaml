@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: MIT
 
 name: stack_chan
-description: "A new Flutter project."
+description: "StackChan OpenClaw self-hosted companion app."
 publish_to: 'none'
-version: 1.2.8+32
+version: 0.1.0+1
 
 environment:
   sdk: "^3.13.5"

@@ -138,7 +138,7 @@ void Hal::startNetwork(std::function<void(std::string_view)> onLog)
         if (setup_required || uint32_t(millis() - started_at) >= 65000) {
             board.SetNetworkEventCallback(nullptr);
             if (onLog) {
-                onLog("WiFi unavailable. Open StackChan World to set up WiFi.");
+                onLog("WiFi unavailable. Open StackChan OpenClaw to set up WiFi.");
             }
             requestAppSetup();
         }

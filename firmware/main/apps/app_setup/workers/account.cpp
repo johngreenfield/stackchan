@@ -58,7 +58,7 @@ AccountWorker::PageAccount::PageAccount(std::string_view username, std::string_v
     _label_title->align(LV_ALIGN_TOP_MID, 0, 12);
     _label_title->setText("ACCOUNT");
 
-    _panel_username    = std::make_unique<PanelInfo>(_panel->get(), 50, "M5Stack Account:", username);
+    _panel_username    = std::make_unique<PanelInfo>(_panel->get(), 50, "OpenClaw Bridge:", username);
     _panel_device_name = std::make_unique<PanelInfo>(_panel->get(), 174, "Device Name:", deviceName);
 
     // Button

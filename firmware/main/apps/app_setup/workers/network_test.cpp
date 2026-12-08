@@ -91,7 +91,7 @@ void NetworkTestWorker::update()
         _wifi->setText(results.wifi);
     }
     updateResult(*_xiaozhi, _last_xiaozhi, "Xiaozhi", results.xiaozhi);
-    updateResult(*_m5stack, _last_m5stack, "M5Stack", results.m5stack);
+    updateResult(*_m5stack, _last_m5stack, "Bridge", results.m5stack);
     if (results.running)
         _retry->addState(LV_STATE_DISABLED);
     else
