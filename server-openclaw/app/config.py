@@ -25,6 +25,9 @@ class Settings:
     whisper_model_dir: str
     piper_model_path: str
     data_dir: str
+    firmware_dir: str
+    ota_public_base_url: str
+    ota_prefer_lan: bool
     allow_lan_bypass: bool
     trust_proxy_headers: bool
     xiaozhi_prefer_lan_ws: bool
@@ -38,6 +41,9 @@ class Settings:
 
 def load_settings() -> Settings:
     agent_id = os.getenv("OPENCLAW_AGENT_ID", "main").strip() or "main"
+    data_dir = os.getenv("DATA_DIR", "/app/data").strip()
+    firmware_dir = os.getenv("FIRMWARE_DIR", "").strip() or os.path.join(data_dir, "firmware")
+    xiaozhi_prefer_lan_ws = _env_bool("XIAOZHI_PREFER_LAN_WS", False)
     return Settings(
         openclaw_gateway_url=os.getenv("OPENCLAW_GATEWAY_URL", "ws://host.docker.internal:18789").strip(),
         openclaw_gateway_token=os.getenv("OPENCLAW_GATEWAY_TOKEN", "").strip(),
@@ -50,10 +56,13 @@ def load_settings() -> Settings:
         whisper_model=os.getenv("WHISPER_MODEL", "base.en").strip(),
         whisper_model_dir=os.getenv("WHISPER_MODEL_DIR", "/opt/models/whisper").strip(),
         piper_model_path=os.getenv("PIPER_MODEL_PATH", "/opt/models/piper/en_US-lessac-medium.onnx").strip(),
-        data_dir=os.getenv("DATA_DIR", "/app/data").strip(),
+        data_dir=data_dir,
+        firmware_dir=firmware_dir,
+        ota_public_base_url=os.getenv("OTA_PUBLIC_BASE_URL", "").strip().rstrip("/"),
+        ota_prefer_lan=_env_bool("OTA_PREFER_LAN", xiaozhi_prefer_lan_ws),
         allow_lan_bypass=_env_bool("ALLOW_LAN_BYPASS", True),
         trust_proxy_headers=_env_bool("TRUST_PROXY_HEADERS", False),
-        xiaozhi_prefer_lan_ws=_env_bool("XIAOZHI_PREFER_LAN_WS", False),
+        xiaozhi_prefer_lan_ws=xiaozhi_prefer_lan_ws,
         openclaw_turn_timeout=float(os.getenv("OPENCLAW_TURN_TIMEOUT", "180.0")),
         vad_rms_threshold=int(os.getenv("STACKCHAN_VAD_RMS_THRESHOLD", "500")),
         vad_silence_sec=float(os.getenv("STACKCHAN_VAD_SILENCE_SEC", "1.2")),

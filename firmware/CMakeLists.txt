@@ -7,7 +7,9 @@ if(CMAKE_GENERATOR MATCHES "^Ninja")
     set(CMAKE_NINJA_FORCE_RESPONSE_FILE TRUE CACHE INTERNAL "Use Ninja response files")
 endif()
 
-set(PROJECT_VER "0.1.0-openclaw")
+# Pure numeric semver required by xiaozhi-esp32's Ota::ParseVersion()
+# (which compares dot-separated decimal integers via std::from_chars).
+set(PROJECT_VER "0.1.0")
 add_definitions(-DFIRMWARE_VERSION=\"${PROJECT_VER}\")
 
 # Add this line to disable the specific warning

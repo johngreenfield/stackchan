@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import os
 import time
@@ -34,10 +35,88 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
 
+def _resolve_firmware_path(filename: str) -> Optional[str]:
+    if not filename or not isinstance(filename, str):
+        return None
+    if filename in {".", ".."} or os.path.basename(filename) != filename:
+        return None
+    if "/" in filename or "\\" in filename or not filename.endswith(".bin"):
+        return None
+    firmware_root = os.path.realpath(settings.firmware_dir)
+    candidate = os.path.realpath(os.path.join(firmware_root, filename))
+    try:
+        if os.path.commonpath([firmware_root, candidate]) != firmware_root or candidate == firmware_root:
+            return None
+    except ValueError:
+        return None
+    return candidate
+
+
+def _load_ota_manifest() -> Optional[Dict[str, Any]]:
+    manifest_path = os.path.join(settings.firmware_dir, "manifest.json")
+    if not os.path.isfile(manifest_path):
+        return None
+    try:
+        with open(manifest_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as exc:
+        logger.warning("Failed to read OTA manifest %s: %s", manifest_path, exc)
+        return None
+    if not isinstance(data, dict):
+        logger.warning("Ignoring OTA manifest %s: expected JSON object", manifest_path)
+        return None
+    version = data.get("version")
+    filename = data.get("filename")
+    if not isinstance(version, str) or not version.strip() or not isinstance(filename, str):
+        logger.warning("Ignoring OTA manifest %s: missing valid version or filename", manifest_path)
+        return None
+    resolved = _resolve_firmware_path(filename)
+    if not resolved or not os.path.isfile(resolved):
+        logger.warning("Ignoring OTA manifest %s: firmware binary %r not found", manifest_path, filename)
+        return None
+    return {
+        "version": version.strip(),
+        "filename": filename,
+        "force": bool(data.get("force", False)),
+        "path": resolved,
+    }
+
+
+def _build_ota_firmware_url(
+    request: Request,
+    filename: str,
+    scheme: Optional[str] = None,
+) -> str:
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "http").split(",")[0].strip().lower()
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+    forced = scheme.strip().lower() if scheme else ""
+
+    if forced in {"ws", "http"}:
+        target_host = host or f"{settings.lan_host}:{settings.port}"
+        base = f"http://{target_host}"
+    elif forced in {"wss", "https"}:
+        base = settings.ota_public_base_url or f"https://{host or settings.public_domain}"
+    elif settings.ota_prefer_lan and settings.lan_host:
+        base = f"http://{settings.lan_host}:{settings.port}"
+    elif settings.ota_public_base_url:
+        base = settings.ota_public_base_url
+    elif proto == "https" or (host and host.split(":")[0].lower() == settings.public_domain.lower()):
+        target_host = host or settings.public_domain
+        base = f"https://{target_host}"
+    elif host:
+        base = f"http://{host}"
+    else:
+        base = f"http://{settings.lan_host}:{settings.port}"
+
+    return f"{base.rstrip('/')}/xiaozhi/ota/firmware/{filename}"
+
+
 def build_status_snapshot() -> Dict[str, Any]:
+    manifest = _load_ota_manifest()
     return {
         "status": "ok",
         "version": APP_VERSION,
+        "ota_available_version": manifest["version"] if manifest else None,
         "openclaw_connected": openclaw_client.connected,
         "session_key": openclaw_client.session_key,
         "openclaw_error": openclaw_client.last_error,
@@ -124,6 +203,31 @@ async def xiaozhi_ota(request: Request, scheme: Optional[str] = Query(default=No
     else:
         ws_url = f"ws://{settings.lan_host}:{settings.port}/xiaozhi/ws"
 
+    device_version: Optional[str] = None
+    if request.method == "POST":
+        try:
+            body = await request.json()
+            if isinstance(body, dict):
+                app_info = body.get("application")
+                if isinstance(app_info, dict) and isinstance(app_info.get("version"), str):
+                    device_version = app_info["version"].strip()
+        except Exception:
+            device_version = None
+
+    manifest = _load_ota_manifest()
+    if manifest:
+        firmware_payload: Dict[str, Any] = {
+            "version": manifest["version"],
+            "url": _build_ota_firmware_url(request, manifest["filename"], scheme=scheme),
+        }
+        if manifest["force"] and device_version != manifest["version"]:
+            firmware_payload["force"] = 1
+    else:
+        firmware_payload = {
+            "version": APP_VERSION,
+            "url": "",
+        }
+
     payload = {
         "server_time": {
             "timestamp": int(time.time() * 1000),
@@ -134,12 +238,19 @@ async def xiaozhi_ota(request: Request, scheme: Optional[str] = Query(default=No
             "token": "",
             "version": 1,
         },
-        "firmware": {
-            "version": APP_VERSION,
-            "url": "",
-        },
+        "firmware": firmware_payload,
     }
     return JSONResponse(content=payload)
+
+
+@app.get("/xiaozhi/ota/firmware/{filename}")
+async def xiaozhi_ota_firmware(filename: str) -> FileResponse:
+    resolved = _resolve_firmware_path(filename)
+    if not resolved:
+        raise HTTPException(status_code=400, detail="Invalid firmware filename")
+    if not os.path.isfile(resolved):
+        raise HTTPException(status_code=404, detail="Firmware not found")
+    return FileResponse(resolved, media_type="application/octet-stream", filename=filename)
 
 
 @app.websocket("/xiaozhi/ws")
