@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 from typing import Any, Dict, Optional
@@ -34,16 +35,56 @@ APP_VERSION = "0.1.0-openclaw"
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
+STACKCHAN_BOARD_TYPE = "m5stack-stack-chan"
+NO_OTA_BOARD_TYPES = {"esp-hi"}
+BOARD_TYPE_RE = re.compile(r"^[a-z0-9._-]+$")
 
-def _resolve_firmware_path(filename: str) -> Optional[str]:
-    if not filename or not isinstance(filename, str):
+
+def _normalize_board_type(raw: Optional[str]) -> Optional[str]:
+    if not raw or not isinstance(raw, str):
         return None
-    if filename in {".", ".."} or os.path.basename(filename) != filename:
+    val = raw.strip().lower()
+    if not val or not BOARD_TYPE_RE.match(val):
         return None
-    if "/" in filename or "\\" in filename or not filename.endswith(".bin"):
+    return val
+
+
+def _extract_board_type(body: Any, user_agent: Optional[str]) -> Optional[str]:
+    if isinstance(body, dict):
+        board_info = body.get("board")
+        if isinstance(board_info, dict):
+            bt = _normalize_board_type(board_info.get("type"))
+            if bt:
+                return bt
+    if user_agent and isinstance(user_agent, str):
+        prefix = user_agent.strip().split("/", 1)[0].strip()
+        bt = _normalize_board_type(prefix)
+        if bt:
+            return bt
+    return None
+
+
+def _resolve_firmware_path(rel_path: str) -> Optional[str]:
+    if not rel_path or not isinstance(rel_path, str):
         return None
+    if "\\" in rel_path or rel_path.startswith("/"):
+        return None
+    parts = rel_path.split("/")
+    if len(parts) == 1:
+        filename = parts[0]
+        if filename in {".", ".."} or os.path.basename(filename) != filename or not filename.endswith(".bin"):
+            return None
+    elif len(parts) == 2:
+        board_dir, filename = parts
+        if not _normalize_board_type(board_dir):
+            return None
+        if filename in {".", ".."} or os.path.basename(filename) != filename or not filename.endswith(".bin"):
+            return None
+    else:
+        return None
+
     firmware_root = os.path.realpath(settings.firmware_dir)
-    candidate = os.path.realpath(os.path.join(firmware_root, filename))
+    candidate = os.path.realpath(os.path.join(firmware_root, *parts))
     try:
         if os.path.commonpath([firmware_root, candidate]) != firmware_root or candidate == firmware_root:
             return None
@@ -52,8 +93,8 @@ def _resolve_firmware_path(filename: str) -> Optional[str]:
     return candidate
 
 
-def _load_ota_manifest() -> Optional[Dict[str, Any]]:
-    manifest_path = os.path.join(settings.firmware_dir, "manifest.json")
+def _load_manifest_from_dir(manifest_dir: str, rel_prefix: str = "") -> Optional[Dict[str, Any]]:
+    manifest_path = os.path.join(manifest_dir, "manifest.json")
     if not os.path.isfile(manifest_path):
         return None
     try:
@@ -70,21 +111,62 @@ def _load_ota_manifest() -> Optional[Dict[str, Any]]:
     if not isinstance(version, str) or not version.strip() or not isinstance(filename, str):
         logger.warning("Ignoring OTA manifest %s: missing valid version or filename", manifest_path)
         return None
-    resolved = _resolve_firmware_path(filename)
+    if "/" in filename or "\\" in filename or os.path.basename(filename) != filename:
+        logger.warning("Ignoring OTA manifest %s: invalid firmware filename %r", manifest_path, filename)
+        return None
+    rel_path = f"{rel_prefix}/{filename}" if rel_prefix else filename
+    resolved = _resolve_firmware_path(rel_path)
     if not resolved or not os.path.isfile(resolved):
-        logger.warning("Ignoring OTA manifest %s: firmware binary %r not found", manifest_path, filename)
+        logger.warning("Ignoring OTA manifest %s: firmware binary %r not found", manifest_path, rel_path)
         return None
     return {
         "version": version.strip(),
         "filename": filename,
+        "rel_path": rel_path,
         "force": bool(data.get("force", False)),
         "path": resolved,
     }
 
 
+def _load_ota_manifest(board_type: Optional[str]) -> Optional[Dict[str, Any]]:
+    bt = _normalize_board_type(board_type)
+    if not bt or bt in NO_OTA_BOARD_TYPES:
+        return None
+    board_dir = os.path.join(settings.firmware_dir, bt)
+    manifest = _load_manifest_from_dir(board_dir, rel_prefix=bt)
+    if manifest:
+        return manifest
+    # Legacy root manifest fallback is strictly restricted to StackChan.
+    if bt == STACKCHAN_BOARD_TYPE:
+        return _load_manifest_from_dir(settings.firmware_dir, rel_prefix="")
+    return None
+
+
+def _list_ota_available_versions() -> Dict[str, str]:
+    versions: Dict[str, str] = {}
+    if os.path.isdir(settings.firmware_dir):
+        try:
+            for entry in sorted(os.listdir(settings.firmware_dir)):
+                bt = _normalize_board_type(entry)
+                if not bt or bt in NO_OTA_BOARD_TYPES:
+                    continue
+                sub_dir = os.path.join(settings.firmware_dir, entry)
+                if os.path.isdir(sub_dir):
+                    manifest = _load_manifest_from_dir(sub_dir, rel_prefix=bt)
+                    if manifest:
+                        versions[bt] = manifest["version"]
+        except OSError:
+            pass
+    if STACKCHAN_BOARD_TYPE not in versions:
+        legacy = _load_manifest_from_dir(settings.firmware_dir, rel_prefix="")
+        if legacy:
+            versions[STACKCHAN_BOARD_TYPE] = legacy["version"]
+    return versions
+
+
 def _build_ota_firmware_url(
     request: Request,
-    filename: str,
+    rel_path: str,
     scheme: Optional[str] = None,
 ) -> str:
     proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "http").split(",")[0].strip().lower()
@@ -108,17 +190,22 @@ def _build_ota_firmware_url(
     else:
         base = f"http://{settings.lan_host}:{settings.port}"
 
-    return f"{base.rstrip('/')}/xiaozhi/ota/firmware/{filename}"
+    return f"{base.rstrip('/')}/xiaozhi/ota/firmware/{rel_path}"
 
 
 def build_status_snapshot() -> Dict[str, Any]:
-    manifest = _load_ota_manifest()
+    ota_versions = _list_ota_available_versions()
     return {
         "status": "ok",
         "version": APP_VERSION,
-        "ota_available_version": manifest["version"] if manifest else None,
+        "ota_available_version": ota_versions.get(STACKCHAN_BOARD_TYPE),
+        "ota_available_versions": ota_versions,
+        "default_agent_id": settings.openclaw_agent_id,
+        "device_agents": dict(settings.openclaw_device_agents),
+        "connected_xiaozhi_devices": xiaozhi_mgr.get_connected_devices(),
         "openclaw_connected": openclaw_client.connected,
         "session_key": openclaw_client.session_key,
+        "openclaw_sessions": dict(openclaw_client.session_keys),
         "openclaw_error": openclaw_client.last_error,
         "xiaozhi_clients": xiaozhi_mgr.client_count,
         "stackchan_clients": avatar_hub.device_count,
@@ -203,6 +290,7 @@ async def xiaozhi_ota(request: Request, scheme: Optional[str] = Query(default=No
     else:
         ws_url = f"ws://{settings.lan_host}:{settings.port}/xiaozhi/ws"
 
+    body: Any = None
     device_version: Optional[str] = None
     if request.method == "POST":
         try:
@@ -212,23 +300,13 @@ async def xiaozhi_ota(request: Request, scheme: Optional[str] = Query(default=No
                 if isinstance(app_info, dict) and isinstance(app_info.get("version"), str):
                     device_version = app_info["version"].strip()
         except Exception:
+            body = None
             device_version = None
 
-    manifest = _load_ota_manifest()
-    if manifest:
-        firmware_payload: Dict[str, Any] = {
-            "version": manifest["version"],
-            "url": _build_ota_firmware_url(request, manifest["filename"], scheme=scheme),
-        }
-        if manifest["force"] and device_version != manifest["version"]:
-            firmware_payload["force"] = 1
-    else:
-        firmware_payload = {
-            "version": APP_VERSION,
-            "url": "",
-        }
+    board_type = _extract_board_type(body, request.headers.get("user-agent"))
+    manifest = _load_ota_manifest(board_type)
 
-    payload = {
+    payload: Dict[str, Any] = {
         "server_time": {
             "timestamp": int(time.time() * 1000),
             "timezone_offset": 0,
@@ -238,19 +316,27 @@ async def xiaozhi_ota(request: Request, scheme: Optional[str] = Query(default=No
             "token": "",
             "version": 1,
         },
-        "firmware": firmware_payload,
     }
+    if manifest:
+        firmware_payload: Dict[str, Any] = {
+            "version": manifest["version"],
+            "url": _build_ota_firmware_url(request, manifest["rel_path"], scheme=scheme),
+        }
+        if manifest["force"] and device_version != manifest["version"]:
+            firmware_payload["force"] = 1
+        payload["firmware"] = firmware_payload
+
     return JSONResponse(content=payload)
 
 
-@app.get("/xiaozhi/ota/firmware/{filename}")
-async def xiaozhi_ota_firmware(filename: str) -> FileResponse:
-    resolved = _resolve_firmware_path(filename)
+@app.get("/xiaozhi/ota/firmware/{filepath:path}")
+async def xiaozhi_ota_firmware(filepath: str) -> FileResponse:
+    resolved = _resolve_firmware_path(filepath)
     if not resolved:
         raise HTTPException(status_code=400, detail="Invalid firmware filename")
     if not os.path.isfile(resolved):
         raise HTTPException(status_code=404, detail="Firmware not found")
-    return FileResponse(resolved, media_type="application/octet-stream", filename=filename)
+    return FileResponse(resolved, media_type="application/octet-stream", filename=os.path.basename(resolved))
 
 
 @app.websocket("/xiaozhi/ws")

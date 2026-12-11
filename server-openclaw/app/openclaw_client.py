@@ -117,6 +117,7 @@ class OpenClawClient:
         self.ws: Optional[Any] = None
         self.connected = False
         self.session_key: Optional[str] = None
+        self.session_keys: Dict[str, str] = {}
         self.last_error: Optional[str] = None
         self.last_turn_at: Optional[float] = None
 
@@ -125,7 +126,7 @@ class OpenClawClient:
         self._ready_event = asyncio.Event()
         self._pending_rpc: Dict[str, asyncio.Future] = {}
         self._pending_turns: Dict[str, PendingChatTurn] = {}
-        self._turn_lock = asyncio.Lock()
+        self._agent_locks: Dict[str, asyncio.Lock] = {}
         self._session_file = os.path.join(self.settings.data_dir, "openclaw_session.json")
 
     def start(self) -> None:
@@ -151,10 +152,24 @@ class OpenClawClient:
         self.connected = False
         self._ready_event.clear()
 
-    def _load_saved_session_key(self) -> Optional[str]:
+    def _get_agent_lock(self, agent_id: str) -> asyncio.Lock:
+        lock = self._agent_locks.get(agent_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._agent_locks[agent_id] = lock
+        return lock
+
+    def _session_file_for(self, agent_id: str) -> str:
+        if agent_id == self.settings.openclaw_agent_id:
+            return self._session_file
+        safe = re.sub(r"[^a-zA-Z0-9._-]+", "_", agent_id).strip("_") or "agent"
+        return os.path.join(self.settings.data_dir, f"openclaw_session_{safe}.json")
+
+    def _load_saved_session_key(self, agent_id: str) -> Optional[str]:
+        path = self._session_file_for(agent_id)
         try:
-            if os.path.exists(self._session_file):
-                with open(self._session_file, "r", encoding="utf-8") as f:
+            if os.path.exists(path):
+                with open(path, "r", encoding="utf-8") as f:
                     data = json.load(f)
                     key = data.get("sessionKey")
                     if isinstance(key, str) and key.strip():
@@ -163,13 +178,14 @@ class OpenClawClient:
             pass
         return None
 
-    def _save_session_key(self, key: str) -> None:
+    def _save_session_key(self, agent_id: str, key: str) -> None:
+        path = self._session_file_for(agent_id)
         try:
             os.makedirs(self.settings.data_dir, exist_ok=True)
-            with open(self._session_file, "w", encoding="utf-8") as f:
-                json.dump({"sessionKey": key, "updatedAt": time.time()}, f)
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"agentId": agent_id, "sessionKey": key, "updatedAt": time.time()}, f)
         except Exception as exc:
-            logger.warning("Could not persist session key: %s", exc)
+            logger.warning("Could not persist session key for agent '%s': %s", agent_id, exc)
 
     async def _connection_loop(self) -> None:
         backoff = 1.0
@@ -185,6 +201,8 @@ class OpenClawClient:
             finally:
                 self.ws = None
                 self.connected = False
+                self.session_keys.clear()
+                self.session_key = None
                 self._ready_event.clear()
                 self._fail_pending_requests("OpenClaw Gateway disconnected")
             if not self._stop:
@@ -363,31 +381,39 @@ class OpenClawClient:
         finally:
             self._pending_rpc.pop(req_id, None)
 
-    async def _ensure_session(self, force_create: bool = False) -> str:
-        agent_id = self.settings.openclaw_agent_id
-        expected_prefix = f"agent:{agent_id}:"
+    async def _ensure_session(self, agent_id: Optional[str] = None, force_create: bool = False) -> str:
+        resolved_agent = (agent_id or self.settings.openclaw_agent_id).strip() or self.settings.openclaw_agent_id
+        expected_prefix = f"agent:{resolved_agent}:"
+
         if not force_create:
-            saved = self._load_saved_session_key()
+            cached = self.session_keys.get(resolved_agent)
+            if cached and cached.startswith(expected_prefix):
+                return cached
+
+            saved = self._load_saved_session_key(resolved_agent)
             if saved:
                 if not saved.startswith(expected_prefix):
                     logger.info(
                         "Saved session %s does not match agent '%s'; creating a new one",
                         saved,
-                        agent_id,
+                        resolved_agent,
                     )
                 else:
                     try:
                         desc = await self._rpc("sessions.describe", {"key": saved}, timeout=10.0)
                         if isinstance(desc, dict) and (desc.get("session") or desc.get("key")):
-                            self.session_key = saved
-                            logger.info("Reusing dedicated Stack-chan session: %s", saved)
+                            self.session_keys[resolved_agent] = saved
+                            if resolved_agent == self.settings.openclaw_agent_id:
+                                self.session_key = saved
+                            logger.info("Reusing dedicated session for agent '%s': %s", resolved_agent, saved)
                             return saved
                     except Exception:
-                        logger.info("Saved session %s unavailable; creating a new one", saved)
+                        logger.info("Saved session %s for agent '%s' unavailable; creating a new one", saved, resolved_agent)
 
+        display_name = "Stack-chan" if resolved_agent == self.settings.openclaw_agent_id else resolved_agent
         res = await self._rpc(
             "sessions.create",
-            {"agentId": agent_id, "displayName": "Stack-chan"},
+            {"agentId": resolved_agent, "displayName": display_name},
             timeout=15.0,
         )
         key = None
@@ -395,25 +421,34 @@ class OpenClawClient:
             key = res.get("key") or res.get("sessionKey") or (res.get("entry") or {}).get("key")
         if not key:
             raise RuntimeError(f"sessions.create did not return a session key: {res}")
-        self.session_key = str(key)
-        self._save_session_key(self.session_key)
-        logger.info("Created dedicated Stack-chan session: %s", self.session_key)
-        return self.session_key
+        session_key = str(key)
+        self.session_keys[resolved_agent] = session_key
+        if resolved_agent == self.settings.openclaw_agent_id:
+            self.session_key = session_key
+        self._save_session_key(resolved_agent, session_key)
+        logger.info("Created dedicated session for agent '%s': %s", resolved_agent, session_key)
+        return session_key
 
     async def send_turn(
         self,
         user_text: str,
         source: str = "voice",
         timeout: Optional[float] = None,
+        agent_id: Optional[str] = None,
+        device_id: Optional[str] = None,
     ) -> Tuple[str, Dict[str, Any]]:
         await asyncio.wait_for(self._ready_event.wait(), timeout=20.0)
         wait_timeout = self.settings.openclaw_turn_timeout if timeout is None else timeout
+        resolved_agent = (
+            agent_id.strip()
+            if isinstance(agent_id, str) and agent_id.strip()
+            else self.settings.resolve_agent_id(device_id)
+        )
 
-        async with self._turn_lock:
-            if not self.session_key:
-                await self._ensure_session()
+        async with self._get_agent_lock(resolved_agent):
+            session_key = await self._ensure_session(agent_id=resolved_agent)
 
-            if self.settings.openclaw_inject_robot_context:
+            if self.settings.openclaw_inject_robot_context and resolved_agent == self.settings.openclaw_agent_id:
                 wrapped = (
                     "[Stack-chan Robot Context]\n"
                     "You are embodying Stack-chan, a friendly physical desktop robot with a 320x240 animated face, "
@@ -435,7 +470,7 @@ class OpenClawClient:
                 fut = loop.create_future()
                 turn = PendingChatTurn(
                     idempotency_key=idem_key,
-                    session_key=self.session_key,
+                    session_key=session_key,
                     future=fut,
                 )
                 self._pending_turns[idem_key] = turn
@@ -444,7 +479,7 @@ class OpenClawClient:
                     ack = await self._rpc(
                         "chat.send",
                         {
-                            "sessionKey": self.session_key,
+                            "sessionKey": session_key,
                             "message": wrapped,
                             "idempotencyKey": idem_key,
                         },
@@ -469,7 +504,7 @@ class OpenClawClient:
                         and "session" in str(exc).lower()
                         and "not found" in str(exc).lower()
                     ):
-                        await self._ensure_session(force_create=True)
+                        session_key = await self._ensure_session(agent_id=resolved_agent, force_create=True)
                         continue
                     raise
                 finally:

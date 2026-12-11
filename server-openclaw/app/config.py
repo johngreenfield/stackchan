@@ -1,7 +1,7 @@
 import ipaddress
 import os
-from dataclasses import dataclass
-from typing import Optional
+from dataclasses import dataclass, field
+from typing import Dict, Optional
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -11,11 +11,28 @@ def _env_bool(name: str, default: bool) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _parse_device_agents(raw: Optional[str]) -> Dict[str, str]:
+    mapping: Dict[str, str] = {}
+    if not raw:
+        return mapping
+    for entry in raw.split(","):
+        item = entry.strip()
+        if not item or "=" not in item:
+            continue
+        mac, agent = item.split("=", 1)
+        mac_norm = mac.strip().lower()
+        agent_norm = agent.strip()
+        if mac_norm and agent_norm:
+            mapping[mac_norm] = agent_norm
+    return mapping
+
+
 @dataclass(frozen=True)
 class Settings:
     openclaw_gateway_url: str
     openclaw_gateway_token: str
     openclaw_agent_id: str
+    openclaw_device_agents: Dict[str, str]
     openclaw_inject_robot_context: bool
     stackchan_bridge_token: str
     public_domain: str
@@ -38,6 +55,13 @@ class Settings:
     vad_grace_sec: float
     vad_min_speech_frames: int
 
+    def resolve_agent_id(self, device_id: Optional[str]) -> str:
+        if device_id:
+            mapped = self.openclaw_device_agents.get(device_id.strip().lower())
+            if mapped:
+                return mapped
+        return self.openclaw_agent_id
+
 
 def load_settings() -> Settings:
     agent_id = os.getenv("OPENCLAW_AGENT_ID", "main").strip() or "main"
@@ -48,6 +72,7 @@ def load_settings() -> Settings:
         openclaw_gateway_url=os.getenv("OPENCLAW_GATEWAY_URL", "ws://host.docker.internal:18789").strip(),
         openclaw_gateway_token=os.getenv("OPENCLAW_GATEWAY_TOKEN", "").strip(),
         openclaw_agent_id=agent_id,
+        openclaw_device_agents=_parse_device_agents(os.getenv("OPENCLAW_DEVICE_AGENTS", "")),
         openclaw_inject_robot_context=_env_bool("OPENCLAW_INJECT_ROBOT_CONTEXT", agent_id == "main"),
         stackchan_bridge_token=os.getenv("STACKCHAN_BRIDGE_TOKEN", "").strip(),
         public_domain=os.getenv("PUBLIC_DOMAIN", "stackchan.example.com").strip(),

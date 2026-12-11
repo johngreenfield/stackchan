@@ -37,6 +37,7 @@ class XiaoZhiSession:
     session_id: str
     device_id: str
     websocket: WebSocket
+    agent_id: str = ""
     listening: bool = False
     listen_mode: str = "auto"
     uplink_sample_rate: int = 16000
@@ -83,7 +84,20 @@ class XiaoZhiManager:
     def get_primary_session(self) -> Optional[XiaoZhiSession]:
         if not self.sessions:
             return None
+        for session in reversed(self.sessions.values()):
+            if session.agent_id == self.settings.openclaw_agent_id:
+                return session
         return next(reversed(self.sessions.values()))
+
+    def get_connected_devices(self) -> List[Dict[str, Any]]:
+        return [
+            {
+                "device_id": s.device_id,
+                "agent_id": s.agent_id,
+                "session_id": s.session_id,
+            }
+            for s in self.sessions.values()
+        ]
 
     async def _send_json(self, session: XiaoZhiSession, payload: Dict[str, Any]) -> None:
         await session.websocket.send_text(json.dumps(payload))
@@ -259,7 +273,9 @@ class XiaoZhiManager:
             except Exception as exc:
                 logger.warning("Failed to send llm emotion: %s", exc)
 
-            if "yaw" in directive or "pitch" in directive:
+            if ("yaw" in directive or "pitch" in directive) and (
+                not session.mcp_tools or "self.robot.set_head_angles" in session.mcp_tools
+            ):
                 args: Dict[str, Any] = {"speed": int(directive.get("speed", 150))}
                 if "yaw" in directive:
                     args["yaw"] = int(directive["yaw"])
@@ -267,7 +283,12 @@ class XiaoZhiManager:
                     args["pitch"] = int(directive["pitch"])
                 await self.call_mcp_tool(session, "self.robot.set_head_angles", args)
 
-            if "led" in directive and isinstance(directive["led"], list) and len(directive["led"]) == 3:
+            if (
+                "led" in directive
+                and isinstance(directive["led"], list)
+                and len(directive["led"]) == 3
+                and (not session.mcp_tools or "self.robot.set_led_color" in session.mcp_tools)
+            ):
                 r, g, b = [int(x) for x in directive["led"]]
                 await self.call_mcp_tool(
                     session,
@@ -275,8 +296,10 @@ class XiaoZhiManager:
                     {"red": r, "green": g, "blue": b},
                 )
 
-        # 2. Relay to Avatar WS (/stackChan/ws) if connected
-        if self.avatar_hub.device_count > 0:
+        # 2. Relay to Avatar WS (/stackChan/ws) if connected (only for default StackChan agent)
+        if self.avatar_hub.device_count > 0 and (
+            session is None or session.agent_id == self.settings.openclaw_agent_id
+        ):
             await self.avatar_hub.send_avatar_emotion(emotion)
             if "yaw" in directive or "pitch" in directive:
                 await self.avatar_hub.send_motion(
@@ -316,7 +339,12 @@ class XiaoZhiManager:
             except Exception:
                 pass
 
-        spoken_text, directive = await self.openclaw.send_turn(user_text, source=source)
+        spoken_text, directive = await self.openclaw.send_turn(
+            user_text,
+            source=source,
+            agent_id=target_session.agent_id if target_session else None,
+            device_id=target_session.device_id if target_session else None,
+        )
         await self.apply_directive(directive, session=target_session)
 
         audio_played = False
@@ -478,7 +506,13 @@ class XiaoZhiManager:
     async def handle_websocket(self, websocket: WebSocket, device_id: str) -> None:
         await websocket.accept()
         session_id = str(uuid.uuid4())
-        session = XiaoZhiSession(session_id=session_id, device_id=device_id, websocket=websocket)
+        agent_id = self.settings.resolve_agent_id(device_id)
+        session = XiaoZhiSession(
+            session_id=session_id,
+            device_id=device_id,
+            websocket=websocket,
+            agent_id=agent_id,
+        )
 
         try:
             # Expect client hello within 10s
@@ -508,7 +542,7 @@ class XiaoZhiManager:
             )
 
             self.sessions[session_id] = session
-            logger.info("XiaoZhi WS connected: device=%s session=%s", device_id, session_id)
+            logger.info("XiaoZhi WS connected: device=%s agent=%s session=%s", device_id, agent_id, session_id)
             await self.avatar_hub._push_status_to_remotes()
 
             # Discover device MCP tools asynchronously if supported

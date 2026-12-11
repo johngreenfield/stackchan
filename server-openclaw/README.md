@@ -23,11 +23,12 @@ Both StackChan firmware update paths—automatic check on AI Agent startup (`Ota
    cd firmware
    idf.py build
    ```
-2. Copy `firmware/build/stack-chan.bin` into the bridge's firmware directory (defaults to `/app/data/firmware` inside the persistent `stackchan_data` Docker volume, overridable via `FIRMWARE_DIR`):
+2. Copy `firmware/build/stack-chan.bin` into the board-scoped firmware directory (defaults to `/app/data/firmware/m5stack-stack-chan` inside the persistent `stackchan_data` Docker volume; legacy `/app/data/firmware/manifest.json` also remains supported for StackChan only):
    ```bash
-   docker compose exec stackchan-bridge mkdir -p /app/data/firmware
-   docker cp firmware/build/stack-chan.bin stackchan-bridge:/app/data/firmware/stack-chan-0.1.1.bin
+   docker compose exec stackchan-bridge mkdir -p /app/data/firmware/m5stack-stack-chan
+   docker cp firmware/build/stack-chan.bin stackchan-bridge:/app/data/firmware/m5stack-stack-chan/stack-chan-0.1.1.bin
    ```
+   > **Multi-device safety:** OTA manifests are scoped by `board.type` (`m5stack-stack-chan` for StackChan). Devices such as `esp-hi` (which have no OTA partitions) or any unrecognized `board.type` never receive StackChan firmware.
 3. Write `manifest.json` in the same directory:
    ```json
    {
@@ -47,3 +48,16 @@ Both StackChan firmware update paths—automatic check on AI Agent startup (`Ota
    - `FIRMWARE_DIR`: Override firmware directory (default: `<DATA_DIR>/firmware`).
    - `OTA_PREFER_LAN`: When `true` (defaults to `XIAOZHI_PREFER_LAN_WS`), serve plain `http://<LAN_HOST>:<PORT>/xiaozhi/ota/firmware/{filename}` to avoid TLS heap overhead on the ESP32-S3.
    - `OTA_PUBLIC_BASE_URL`: Explicit base URL (e.g. `https://stackchan.example.com`) used when not preferring LAN.
+
+## Multi-Device Agent Routing
+
+To share one bridge across multiple XiaoZhi devices (for example StackChan + ESP-Hi) without session or persona bleed, map device MAC addresses to dedicated OpenClaw agents in `.env`:
+
+```ini
+OPENCLAW_AGENT_ID=stackchan
+OPENCLAW_DEVICE_AGENTS=aa:bb:cc:dd:ee:ff=esphi
+```
+
+- MAC matching is case-insensitive; unmapped devices fall back to `OPENCLAW_AGENT_ID`.
+- Each agent maintains its own persisted OpenClaw session key (`openclaw_session.json` for the default agent, `openclaw_session_<agent_id>.json` for additional agents).
+- Inspect active mappings and connected devices via `GET /api/status` (`device_agents`, `connected_xiaozhi_devices`, `openclaw_sessions`).
